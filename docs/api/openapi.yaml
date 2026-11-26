@@ -1,0 +1,227 @@
+openapi: 3.0.3
+info:
+  title: Warehouse Invoice Recognition API
+  description: >
+    Контракт взаємодії Frontend SPA → API Service для завантаження,
+    перегляду та підтвердження розпізнаних накладних (SRS-FUN-02, 03, 05).
+  version: "1.0.0"
+servers:
+  - url: https://api.warehouse-system.example.com
+security:
+  - bearerAuth: []
+
+paths:
+  /api/v1/invoices:
+    post:
+      summary: Завантажити накладну
+      description: SRS-FUN-02 — приймання файлу накладної (зображення/PDF), постановка в асинхронну обробку.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, supplier_id]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: Зображення (jpg/png) або PDF, максимум 15 МБ.
+                supplier_id:
+                  type: integer
+                  format: int64
+      responses:
+        '201':
+          description: Накладну прийнято в обробку.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceCreatedResponse'
+        '400':
+          description: Невалідний формат або розмір файлу.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Відсутній або недійсний токен автентифікації.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Перевищено ліміт запитів (SRS-NFR-SEC-04, Rate Limiting).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/invoices/{invoice_id}:
+    get:
+      summary: Отримати результат розпізнавання накладної
+      description: SRS-FUN-03/05 — повертає розпізнані позиції для перевірки користувачем (Human-in-the-loop).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: invoice_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceDetailResponse'
+        '401':
+          description: Відсутній або недійсний токен автентифікації.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Накладну не знайдено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/invoices/{invoice_id}/confirm:
+    post:
+      summary: Підтвердити перевірені позиції накладної
+      description: SRS-FUN-05 — проведення документа після Human-in-the-loop перевірки; створює записи STOCK_MOVEMENTS.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: invoice_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmInvoiceRequest'
+      responses:
+        '200':
+          description: Накладну підтверджено, залишки оновлено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceDetailResponse'
+        '400':
+          description: Невалідні дані підтвердження (наприклад, від'ємна кількість).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Відсутній або недійсний токен автентифікації.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Накладну не знайдено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Накладну вже підтверджено або відхилено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: OAuth2/OIDC access-токен (SRS-NFR-SEC-01), TTL ≤ 15 хв.
+
+  schemas:
+    InvoiceCreatedResponse:
+      type: object
+      properties:
+        invoice_id:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [pending, processing]
+
+    InvoiceItem:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        raw_name:
+          type: string
+        matched_product_id:
+          type: integer
+          format: int64
+          nullable: true
+        quantity:
+          type: integer
+        price:
+          type: number
+          format: double
+        confidence:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+
+    InvoiceDetailResponse:
+      type: object
+      properties:
+        invoice_id:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [pending, processing, review, confirmed, rejected]
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvoiceItem'
+
+    ConfirmInvoiceRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [item_id, matched_product_id, quantity]
+            properties:
+              item_id:
+                type: integer
+                format: int64
+              matched_product_id:
+                type: integer
+                format: int64
+              quantity:
+                type: integer
+                minimum: 1
+
+    ErrorResponse:
+      type: object
+      properties:
+        error_code:
+          type: string
+        message:
+          type: string
